@@ -6,8 +6,8 @@
  *   POST /api/menu/logout
  *   GET  /api/menu/state                         → weeks + everyone's feedback + groceries (logged in)
  *   POST /api/menu/rating    {weekId, date, rating, person?}   → a rating, change any time (owner may rate for others)
- *   POST /api/menu/comment   {weekId, date, comment, edit?, person?} → a reaction: once per person per dish, then editable
- *                                                                 (own; the owner: everyone's, guests via guestIndex)
+ *   POST /api/menu/comment   {weekId, date, comment, person?, id?} → add a reaction (no id) or change/remove one (id);
+ *                                                                 own ones; the owner also for/of anyone
  *   GET  /api/menu/recipes                       → owner: dishes from the overview page, to pick from
  *   POST /api/menu/day       {weekId, day}       → owner only: change a dish / ingredients
  *   POST /api/menu/grocery   {weekId, product, amount}         → suggest a product (owner: approved straight away)
@@ -71,10 +71,8 @@ export default async (req: Request, context: Context) => {
     }
 
     if (action === "comment" && req.method === "POST") {
-      const { weekId, date, comment, person, edit, guestIndex } = await req.json();
-      if (isGuest) return json({ ok: true, guest: await M.putGuestComment(M.guestSessionId(req), weekId, date, comment, Boolean(edit)) });
-      if (isOwner && person === M.GUEST) return json({ ok: true, guest: await M.putGuestByOwner(weekId, date, Number.isInteger(guestIndex) ? guestIndex : null, { comment }) });
-      return json({ ok: true, ...(await M.putComment(me, String(person || me), weekId, date, comment, Boolean(edit))) });
+      const { weekId, date, comment, person, id } = await req.json();
+      return json({ ok: true, ...(await M.saveComment({ actor: me, sid: isGuest ? M.guestSessionId(req) : undefined, person: String(person || ""), weekId, date, id: typeof id === "string" ? id : undefined, text: comment })) });
     }
 
     if (action === "recipes" && req.method === "GET") {

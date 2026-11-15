@@ -44,7 +44,7 @@ export type GuestFeedback = { items: Record<string, GuestItem[]> };
 export type Grocery = { id: string; product: string; amount: number | null; picnic: string; price: number | null; status: string; by: string };
 export type MenuEvent = {
   at: string; kind: "feedback" | "guest" | "suggestion" | "owner-edit"; week: string; date?: string; day?: string;
-  dish?: string; person: string; rating?: number | null; comment?: string; product?: string;
+  dish?: string; person: string; rating?: number | null; previousRating?: number | null; by?: string; comment?: string; product?: string;
 };
 
 const DAY_NAMES = ["zondag", "maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag"];
@@ -296,6 +296,7 @@ function toGrocery(page: any): Grocery {
 export type WeekData = {
   week: Week; feedback: Record<string, PersonFeedback>; guest: GuestFeedback; groceries: Grocery[] | null;
   ctimes: Record<string, string>; // "date|person" → when that reaction was first posted (for the order on screen)
+  comments: Record<string, PublicComment[]>; // per date (or "week"): all reactions, oldest first
 };
 
 /**
@@ -347,6 +348,7 @@ export async function loadWeeks(opts: { from?: string; only?: string; groceriesF
           feedback,
           guest: publicGuest(await getGuestFeedback(id), opts.guestSid),
           ctimes: await getCommentTimes(id),
+          comments: await publicComments(id, feedback, await getGuestFeedback(id), opts.guestSid),
           groceries: groceryIds.includes(id) ? groceryPages.filter((p) => plain(p.properties.Week).trim() === id).map(toGrocery) : null,
         };
       }),
@@ -409,6 +411,8 @@ export async function putWeekFromClaude(input: {
       if (ownerEdited) {
         kept.push(raw.date);
         props = { "Picnic-producten": N.text(clip(raw.picnic ?? plain(prev.properties["Picnic-producten"]), 4000)) };
+        // The owner's dish stays, but a missing recipe link may be added (from the recipe overview).
+        if (!plain(prev.properties.Recept) && /^https?:\/\//.test(raw.recipeUrl ?? "")) props.Recept = N.url(clip(raw.recipeUrl, 500));
         if (input.status) props.Status = N.select(input.status);
       } else {
         props = dayProps(raw, input.id, input.status ?? (prev ? undefined : "voorstel"));
@@ -478,8 +482,10 @@ export async function putRating(actor: string, person: string, weekId: string, d
   return withDbs(async () => {
     const page = await findDayPage(date);
     if (!page || !plain(page.properties.Gerecht) || page.properties["Niet thuis"]?.checkbox) throw new Error("Dit gerecht bestaat niet");
-    await N.notion("PATCH", `/pages/${page.id}`, { properties: { [person]: N.num(r) } });
-    await logEvent({ kind: "feedback", week: weekId, date, day: dayName(date), dish: plain(page.properties.Gerecht), person, rating: r, ...(person !== actor ? { comment: `(cijfer ingevuld door ${actor})` } : {}) });
+    const prev = numOf(page.properties[person]);
+    // A new or changed rating is new information for the recipe overview, also on an older dish.
+    await N.notion("PATCH", `/pages/${page.id}`, { properties: { [person]: N.num(r), "Verwerkt in overzicht": N.checkbox(false) } });
+    await logEvent({ kind: "feedback", week: weekId, date, day: dayName(date), dish: plain(page.properties.Gerecht), person, rating: r, previousRating: prev, ...(person !== actor ? { comment: `(cijfer ingevuld door ${actor})` } : {}) } as any);
     return { person, rating: r };
   });
 }
@@ -671,11 +677,11 @@ export async function putGuestByOwner(weekId: string, date: string, index: numbe
     return publicGuest(g);
   });
 }
-async function writeGuestSummary(pageId: string, list: GuestItem[]) {
+async function writeGuestSummary(pageId: string, list: GuestItem[], extra?: string[]) {
   const avg = list.length ? Math.round((list.reduce((a, x) => a + x.rating, 0) / list.length) * 10) / 10 : null;
-  await N.notion("PATCH", `/pages/${pageId}`, {
-    properties: { Gast: N.num(avg), "Gast aantal": N.num(list.length || null), "Gast reacties": N.text(list.filter((x) => x.comment).map((x) => `${x.rating}: ${x.comment}`).join("\n")) },
-  });
+  const props: Record<string, unknown> = { Gast: N.num(avg), "Gast aantal": N.num(list.length || null), "Verwerkt in overzicht": N.checkbox(false) };
+  if (extra) props["Gast reacties"] = N.text([...list.filter((x) => x.comment).map((x) => `${x.rating}: ${x.comment}`), ...extra].join("\n"));
+  await N.notion("PATCH", `/pages/${pageId}`, { properties: props });
 }
 
 // ---------- standard groceries ----------
@@ -912,4 +918,110 @@ export async function listRecipes(refresh = false): Promise<Recipe[]> {
   await walk(await children(pageId), 0);
   await menuStore().setJSON(RECIPES_KEY, { at: Date.now(), items });
   return items;
+}
+
+// ---------- reactions: as many as you like, each with its own time ----------
+/**
+ * Stored per week in Blobs (comments/<week>): date (or "week") → list. Notion gets each person's reactions for that
+ * day joined in "Reactie <naam>" (guests: "Gast reacties"). Older single reactions that only exist in Notion
+ * ("legacy") are shown too and become normal entries as soon as that person adds or changes one.
+ */
+export type Comment = { id: string; person: string; text: string; at: string; by?: string; sid?: string };
+export type PublicComment = { id: string; person: string; text: string; at: string; by?: string; mine?: boolean };
+const COMMENTS = (weekId: string) => `comments/${weekId}`;
+async function getComments(weekId: string): Promise<Record<string, Comment[]>> {
+  return ((await menuStore().get(COMMENTS(weekId), { type: "json" })) as Record<string, Comment[]> | null) ?? {};
+}
+
+async function publicComments(weekId: string, feedback: Record<string, PersonFeedback>, guest: GuestFeedback, sid?: string): Promise<Record<string, PublicComment[]>> {
+  const all = await getComments(weekId);
+  const times = await getCommentTimes(weekId);
+  const out: Record<string, PublicComment[]> = {};
+  const keys = new Set<string>([...Object.keys(all), ...Object.keys(guest.items)]);
+  for (const f of Object.values(feedback)) for (const k of Object.keys(f.items)) keys.add(k);
+  for (const key of keys) {
+    const list: PublicComment[] = (all[key] ?? []).map(({ sid: s, ...c }) => ({ ...c, ...(sid && s === sid ? { mine: true } : {}) }));
+    for (const [person, f] of Object.entries(feedback)) {
+      const legacy = f.items[key]?.comment;
+      if (legacy && !list.some((c) => c.person === person)) list.push({ id: "legacy:" + person, person, text: legacy, at: times[`${key}|${person}`] || "" });
+    }
+    (guest.items[key] ?? []).forEach((g, i) => {
+      if (g.comment) list.push({ id: "gl:" + i, person: GUEST, text: g.comment, at: g.commentAt || g.at || "", ...(sid && g.sid === sid ? { mine: true } : {}) });
+    });
+    if (list.length) out[key] = list.sort((a, b) => a.at.localeCompare(b.at));
+  }
+  return out;
+}
+
+/**
+ * Add (no id), change or remove (empty text) a reaction. Everyone writes their own; the owner may also write and
+ * change them for anyone (person = the name selected on the site, or "Gast").
+ */
+export async function saveComment(opts: { actor: string; sid?: string; person: string; weekId: string; date: string; id?: string; text: unknown }) {
+  const { actor, sid, weekId, date } = opts;
+  if (!isDate(weekId) || !(isDate(date) || date === "week")) throw new Error("Ongeldige week of dag");
+  const isGuest = actor === GUEST;
+  const person = isGuest ? GUEST : opts.person || actor;
+  if (person !== GUEST && !users().some((u) => u.name === person)) throw new Error("Onbekende persoon");
+  if (!isGuest && person !== actor && actor !== owner()) throw new Error("Je kunt alleen je eigen reacties plaatsen.");
+  if (isGuest && date === "week") throw new Error("Niet toegestaan");
+  const text = await polish(clip(opts.text, 1000).trim());
+  if (!opts.id && !text) throw new Error("Schrijf eerst een reactie");
+
+  return withDbs(async (D) => {
+    const page = date === "week" ? await findWeekPage(weekId) : await findDayPage(date);
+    if (date !== "week" && !page) throw new Error("Deze dag staat niet in het menu");
+    const all = await getComments(weekId);
+    const list = (all[date] ??= []);
+    const at = new Date().toISOString();
+    const g = await getGuestFeedback(weekId);
+
+    // Old single reaction from Notion: turn it into a normal entry first.
+    if (person !== GUEST && page) {
+      const legacy = plain(page.properties[reactionProp(person)]);
+      if (legacy && !list.some((c) => c.person === person)) {
+        list.push({ id: randomBytes(6).toString("hex"), person, text: legacy, at: (await getCommentTimes(weekId))[`${date}|${person}`] || at });
+        if (opts.id === "legacy:" + person) opts.id = list.at(-1)!.id;
+      }
+    }
+
+    if (opts.id?.startsWith("gl:")) {
+      // An older guest reaction (stored with the guest's rating).
+      const item = (g.items[date] ?? [])[Number(opts.id.slice(3))];
+      if (!item || !(actor === owner() || (isGuest && item.sid && item.sid === sid))) throw new Error("Deze reactie kun je niet aanpassen.");
+      item.comment = text;
+      await menuStore().setJSON(`guest/${weekId}`, g);
+    } else if (opts.id) {
+      const i = list.findIndex((c) => c.id === opts.id);
+      if (i < 0) throw new Error("Reactie niet gevonden");
+      const c = list[i];
+      const mayEdit = actor === owner() || (isGuest ? Boolean(c.sid) && c.sid === sid : c.person === actor);
+      if (!mayEdit) throw new Error("Je kunt alleen je eigen reacties aanpassen.");
+      if (text) Object.assign(c, { text }); else list.splice(i, 1);
+    } else {
+      list.push({ id: randomBytes(6).toString("hex"), person, text, at, ...(person !== actor ? { by: actor } : {}), ...(isGuest && sid ? { sid } : {}) });
+    }
+    await menuStore().setJSON(COMMENTS(weekId), all);
+
+    // Notion: the person's reactions for this day, one per line.
+    if (person === GUEST || opts.id?.startsWith("gl:")) {
+      if (page) await writeGuestSummary(page.id, g.items[date] ?? [], list.filter((c) => c.person === GUEST).map((c) => c.text));
+    } else {
+      const joined = list.filter((c) => c.person === person).map((c) => c.text).join("\n");
+      const props: Record<string, unknown> = { [reactionProp(person)]: N.text(joined) };
+      if (date !== "week") props["Verwerkt in overzicht"] = N.checkbox(false); // new info for the recipe overview
+      if (page) await N.notion("PATCH", `/pages/${page.id}`, { properties: props });
+      else await N.notion("POST", "/pages", { parent: { database_id: D.weeks }, properties: { ...props, Week: N.title(`Week van ${weekId}`), "Week-id": N.text(weekId), Status: N.select("voorstel") } });
+    }
+    const dish = date === "week" || !page ? "" : plain(page.properties.Gerecht);
+    await logEvent({ kind: person === GUEST ? "guest" : "feedback", week: weekId, date, day: date === "week" ? "hele menu" : dayName(date), dish, person,
+      comment: text ? (opts.id ? "(aangepast) " : "") + text : "(reactie verwijderd)", ...(person !== actor && !isGuest ? { by: actor } : {}) } as any);
+
+    const fb: Record<string, PersonFeedback> = {};
+    for (const u of users()) {
+      const legacy = page ? plain(page.properties[reactionProp(u.name)]) : "";
+      if (legacy) fb[u.name] = { person: u.name, items: { [date]: { comment: legacy, rating: null, updatedAt: "" } } };
+    }
+    return { comments: (await publicComments(weekId, fb, g, sid))[date] ?? [] };
+  });
 }

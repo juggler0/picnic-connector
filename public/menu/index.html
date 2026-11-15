@@ -93,6 +93,8 @@
   .notes-list li.editable { cursor: pointer; border-radius: 4px; }
   .notes-list li.editable:hover { background: var(--stone); }
   .notes-list li.editing textarea { margin-top: 6px; min-height: 60px; }
+  .notes-list .by { color: var(--muted); font-size: .85rem; }
+  .who-sel { margin-left: 6px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--card); color: var(--ink); font: inherit; }
   .scores .cell.add small { color: var(--muted); }
   select.pick { display: block; width: 100%; max-width: 460px; margin: 10px auto 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 4px; background: var(--card); color: var(--ink); font: inherit; }
   p.pick { text-align: center; margin: 8px 0 0; font-size: .9rem; }
@@ -363,45 +365,37 @@ function renderDay(W, day) {
       day.recipeUrl && el("a", { href: day.recipeUrl, target: "_blank", rel: "noopener" }, "Recept"),
       S.isOwner && el("button", { "aria-expanded": String(!!editing[day.date]), onclick: () => { editing[day.date] = !editing[day.date]; render(); } }, "Aanpassen")),
     editing[day.date] && renderEdit(week, day),
-    renderNotes(W, day.date, items, guestList),
+    renderNotes(W, day.date),
     scores, avg, scale,
     hasMeal && renderComment(W, day.date, eaten, ownGuest),
     errors[day.date] && el("p", { class: "err", role: "alert" }, errors[day.date]));
 }
 
 /** Everyone's reactions under the dish, oldest first. Tap your own to change it (the owner: anyone's). */
-function renderNotes(W, date, items, guestList) {
-  const notes = [
-    ...items.filter(([, i]) => i?.comment).map(([p, i]) => ({ key: date + "|" + p, who: p, text: i.comment, at: W.ctimes?.[date + "|" + p] || "",
-      canEdit: !S.isGuest && (p === S.me || S.isOwner), save: (text) => api("comment", { weekId: W.week.id, date, comment: text, person: p, edit: true }) })),
-    ...guestList.map((g, i) => [g, i]).filter(([g]) => g.comment).map(([g, i]) => ({ key: date + "|Gast#" + i, who: g.mine ? "Gast (jij)" : "Gast", text: g.comment, at: g.commentAt || g.at || "",
-      canEdit: g.mine || S.isOwner, save: (text) => api("comment", S.isOwner ? { weekId: W.week.id, date, comment: text, person: "Gast", guestIndex: i } : { weekId: W.week.id, date, comment: text, edit: true }) })),
-  ].sort((a, b) => a.at.localeCompare(b.at));
-  if (!notes.length) return null;
-  return el("ul", { class: "notes-list" }, notes.map((n) => {
-    if (!editNote[n.key]) {
-      return el("li", n.canEdit ? { class: "editable", tabindex: "0", role: "button", title: "Tik om aan te passen",
-        onclick: () => { editNote[n.key] = true; render(); }, onkeydown: (ev) => { if (ev.key === "Enter") { editNote[n.key] = true; render(); } } } : {},
-        el("b", {}, n.who), n.text);
+function renderNotes(W, date) {
+  const list = W.comments?.[date] ?? [];
+  if (!list.length) return null;
+  return el("ul", { class: "notes-list" }, list.map((c) => {
+    const key = date + "|" + c.id;
+    const who = c.person === "Gast" ? (c.mine ? "Gast (jij)" : "Gast") : c.person;
+    const canEdit = S.isOwner || c.mine || (!S.isGuest && c.person === S.me);
+    if (!editNote[key]) {
+      return el("li", canEdit ? { class: "editable", tabindex: "0", role: "button", title: "Tik om aan te passen",
+        onclick: () => { editNote[key] = true; render(); }, onkeydown: (ev) => { if (ev.key === "Enter") { editNote[key] = true; render(); } } } : {},
+        el("b", {}, who), c.text, c.by ? el("span", { class: "by" }, " (via " + c.by + ")") : null);
     }
-    const box = el("textarea", { maxlength: "1000", "aria-label": "Reactie van " + n.who }, n.text);
+    const box = el("textarea", { maxlength: "1000", "aria-label": "Reactie van " + who }, c.text);
     const status = el("span", { role: "status" });
-    return el("li", { class: "editing" }, el("b", {}, n.who), box,
+    return el("li", { class: "editing" }, el("b", {}, who), box,
       el("div", { class: "row" },
         el("button", { class: "btn", onclick: async () => {
           try {
-            const r = await n.save(box.value);
-            delete editNote[n.key];
-            if (r.guest) W.guest = r.guest;
-            else {
-              const person = n.key.split("|")[1];
-              const f = (W.feedback[person] ??= { person, items: {} });
-              if (r.item) f.items[date] = { ...(f.items[date] ?? { rating: null }), comment: r.item.comment };
-              else if (f.items[date]) { f.items[date].comment = ""; if (f.items[date].rating == null) delete f.items[date]; }
-            }
+            const r = await api("comment", { weekId: W.week.id, date, id: c.id, comment: box.value });
+            delete editNote[key];
+            (W.comments ??= {})[date] = r.comments;
             render();
           } catch (e) { status.className = "err"; status.textContent = e.message; } } }, "Opslaan"),
-        el("button", { class: "btn ghost", onclick: () => { delete editNote[n.key]; render(); } }, "Annuleren"),
+        el("button", { class: "btn ghost", onclick: () => { delete editNote[key]; render(); } }, "Annuleren"),
         el("span", { class: "hint" }, "Leeg = weghalen"), status));
   }));
 }
@@ -459,32 +453,35 @@ async function flushRating(W, key) {
   sendingRating[key] = false;
 }
 
-/** Your reaction: once per dish. After saving it shows up in the list; tap it there to change it. */
+/** Add a reaction (as often as you like). The owner can also write one on behalf of someone else. */
 function renderComment(W, date, eaten, ownGuest) {
-  if (S.isGuest) { if (!ownGuest || ownGuest.comment) return null; }
-  else if (W.feedback[S.me]?.items?.[date]?.comment) return null;
+  if (S.isGuest && !ownGuest) return null; // guests: first a rating
   const key = W.week.id + date;
   const label = date === "week" ? "Reactie op dit menu" : eaten ? "Toelichting" : "Reactie of gewenste aanpassing";
   const box = el("textarea", { maxlength: "1000", placeholder: label, "aria-label": label }, drafts[key] || "");
   box.addEventListener("input", () => { drafts[key] = box.value; });
   const status = el("span", { role: "status" });
-  return el("div", { class: "mine" }, box,
+  // Owner: on behalf of the person selected in the scores (or chosen here).
+  let who = null;
+  if (S.isOwner) {
+    const sel = rateFor[date]?.startsWith("Gast#") ? "Gast" : rateFor[date] ?? S.me;
+    const names = [...S.people, ...(eaten && date !== "week" ? ["Gast"] : [])];
+    who = el("select", { class: "who-sel", "aria-label": "Reactie van" }, names.map((n) => el("option", { value: n, selected: n === sel }, n === S.me ? n + " (ik)" : n)));
+  }
+  return el("div", { class: "mine" },
+    who && el("label", { class: "for" }, "Reactie van ", who),
+    box,
     el("div", { class: "row" },
       el("button", { class: "btn", onclick: async () => {
         status.className = ""; status.textContent = "";
         if (!box.value.trim()) { status.className = "err"; status.textContent = "Schrijf eerst iets"; return; }
         try {
-          const r = await api("comment", { weekId: W.week.id, date, comment: box.value });
-          if (S.isGuest) W.guest = r.guest;
-          else {
-            const f = (W.feedback[S.me] ??= { person: S.me, items: {} });
-            f.items[date] = { ...(f.items[date] ?? { rating: null }), comment: r.item.comment };
-            (W.ctimes ??= {})[date + "|" + S.me] = r.ctime || new Date().toISOString();
-          }
+          const r = await api("comment", { weekId: W.week.id, date, comment: box.value, ...(who ? { person: who.value } : {}) });
+          (W.comments ??= {})[date] = r.comments;
           delete drafts[key];
           render();
         } catch (e) { status.className = "err"; status.textContent = e.message; } } }, "Opslaan"),
-      el("span", { class: "hint" }, "Eén reactie; tik er later op om hem te wijzigen"), status));
+      status));
 }
 
 // ---------- owner: pick a dish from the overview of all recipes ----------
@@ -599,10 +596,9 @@ function renderEdit(week, day) {
 function renderWeekComment(W) {
   const firstDay = W.week.days[0]?.date || W.week.id;
   if (firstDay <= S.today || S.isGuest) return null; // reactions on the menu as a whole: only for the proposal
-  const list = S.people.filter((p) => W.feedback[p]?.items?.week?.comment).map((p) => el("li", {}, el("b", {}, p), W.feedback[p].items.week.comment));
   return el("div", { class: "wkc", "data-anchor": "week-comment" },
     el("h3", {}, "Reacties op dit menu"),
-    list.length ? el("ul", { class: "notes-list" }, list) : null,
+    renderNotes(W, "week"),
     renderComment(W, "week", false, null));
 }
 
