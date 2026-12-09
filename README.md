@@ -102,7 +102,7 @@ Treat this address like a password: anyone who has it can use your cart.
 | `PICNIC_COUNTRY` | no | `NL` (default), `DE` or `FR`. |
 | `ALLOWED_IP_PREFIXES` | no | Comma-separated IP prefixes; when set, only those callers are served (extra safety net). |
 | `NOTION_TOKEN` | no | Needed for the family menu website and the order-history copy to Notion (see below). |
-| `MENU_USERS` | no | Family menu website: `Name:PIN` pairs, comma-separated, PIN 4–8 digits. |
+| `MENU_USERS` | no | Family menu website: first names, comma-separated (no PINs). |
 | `MENU_OWNER` | no | Name of the person who may change dishes (default: the first name in `MENU_USERS`). |
 | `MENU_RECIPES_PAGE` | no | Notion page with the recipe tables the owner picks dishes from (default: the page titled "Maaltijden"). |
 | `MENU_SPELLING` | no | `off` turns off the light spelling fix of reactions (LanguageTool's free public service). |
@@ -113,7 +113,7 @@ See [`.env.example`](.env.example). After changing a variable: **Deploys → Tri
 
 A small website at `https://<your-project>.netlify.app/menu/` where the family sees the weekly menu, reacts to the
 proposal (per dish or for the whole menu), rates dishes (1–10 with a comment) and suggests extra standard groceries.
-Everyone logs in with first name and a PIN — no Claude or Notion account needed. Everyone reads everything but can only
+Everyone logs in by tapping their first name — no PIN, no Claude or Notion account needed. Everyone reads everything but can only
 change their own feedback; only the owner can change dishes and ingredients (marked "aangepast door …", and Claude never
 overwrites them) and approve or reject grocery suggestions. A shared guest login can give 3 ratings per day.
 
@@ -124,7 +124,7 @@ The data lives in Notion, written straight away on every save:
    column per person), **Weekmenu-weken** and **Weekmenu-boodschappen**. Existing ones are found by title; missing
    columns (e.g. a new family member) are added.
 
-Set `MENU_USERS` (e.g. `Anna:4821,Ben,Cas`) — the first name is the owner unless `MENU_OWNER` says otherwise. Only the owner logs in with a PIN; the others tap their name.
+Set `MENU_USERS` (e.g. `Anna,Ben,Cas`) — the first name is the owner unless `MENU_OWNER` says otherwise. There are no PINs: anyone with the link can log in as anyone, the owner included.
 Claude reads and writes the menu through the `menu_*` tools of the same connector; `menu_get_updates` lists what the
 family changed since Claude last looked.
 

@@ -130,12 +130,7 @@
   .groc form input { padding: 9px 10px; }
 
   .login { max-width: 380px; margin: 10vh auto 0; }
-  .who-row { display: grid; grid-template-columns: 1fr 120px; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
-  .who-list > :last-child { border-bottom: 0; }
-  .who-btn { width: 100%; background: none; border: 0; border-bottom: 1px solid var(--line); text-align: left; cursor: pointer; font: 400 1.15rem/1.2 var(--serif); color: var(--ink); }
-  .who-btn .go { justify-self: end; color: var(--muted); font-family: var(--sans); }
-  .who-row label { font: 400 1.15rem/1.2 var(--serif); }
-  .who-row input { text-align: center; letter-spacing: .3em; }
+  .login .btn.name-btn { margin-top: 10px; }
   .guest-btn { width: 100%; margin-top: 18px; }
   .login .card { padding: 36px 24px; }
   .login h1 { font: 400 1.9rem/1.1 var(--serif); text-align: center; margin: 0 0 6px; }
@@ -204,28 +199,20 @@ async function load() {
   }
 }
 
-// ---------- login: names under each other, PIN next to your name ----------
+// ---------- login: one button per name, like "Doorgaan als gast" ----------
 async function renderLogin() {
-  let people = [], withPin = [];
-  try { ({ people, pin: withPin = [] } = await api("people")); } catch {}
+  let people = [];
+  try { ({ people } = await api("people")); } catch {}
   const error = el("p", { class: "err", role: "alert" });
-  const login = async (name, input) => {
+  const login = async (name) => {
     error.textContent = "";
-    try { await api("login", { name, pin: input?.value ?? "" }); firstView = true; await load(); }
-    catch (e) { error.textContent = `${name}: ${e.message}`; if (input) { input.value = ""; input.focus(); } }
+    try { await api("login", { name }); firstView = true; await load(); }
+    catch (e) { error.textContent = `${name}: ${e.message}`; }
   };
-  // Tap your name; only the owner also types a PIN.
-  const rows = people.map((name) => {
-    if (!withPin.includes(name)) return el("button", { type: "button", class: "who-row who-btn", onclick: () => login(name) }, el("span", {}, name), el("span", { class: "go", "aria-hidden": "true" }, "→"));
-    const id = "pin-" + name.toLowerCase();
-    const input = el("input", { id, type: "password", inputmode: "numeric", autocomplete: "off", maxlength: "8", placeholder: "pincode", "aria-label": "Pincode " + name });
-    input.addEventListener("input", () => { if (/^\d{4}$/.test(input.value)) login(name, input); });
-    input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") login(name, input); });
-    return el("div", { class: "who-row" }, el("label", { for: id }, name), input);
-  });
+  const rows = people.map((name) => el("button", { type: "button", class: "btn ghost name-btn", onclick: () => login(name) }, name));
   app.replaceChildren(el("div", { class: "login" }, el("div", { class: "card" },
     el("h1", {}, "Ons menu"), el("p", { class: "sub" }, "Tik op je naam"), el("div", { class: "ornament" }),
-    el("div", { class: "who-list", style: "margin-top:14px" }, rows), error,
+    el("div", { class: "who-list" }, rows), error,
     el("button", { class: "btn ghost guest-btn", onclick: async () => { try { await api("guest", {}); firstView = true; await load(); } catch (e) { error.textContent = e.message; } } }, "Doorgaan als gast"))));
 }
 

@@ -1,7 +1,7 @@
 /**
  * API behind the family menu website (public/menu/index.html).
- *   GET  /api/menu/people                        → first names for the login screen (public); only the owner needs a PIN
- *   POST /api/menu/login     {name, pin}         → sets the session cookie
+ *   GET  /api/menu/people                        → first names for the login screen (public)
+ *   POST /api/menu/login     {name}              → sets the session cookie (no PINs)
  *   POST /api/menu/guest                         → guest session (read everything, a few ratings per day)
  *   POST /api/menu/logout
  *   GET  /api/menu/state                         → weeks + everyone's feedback + groceries (logged in)
@@ -29,12 +29,12 @@ export default async (req: Request, context: Context) => {
 
   try {
     if (action === "people" && req.method === "GET") {
-      return json({ people: M.users().map((u) => u.name), pin: M.users().filter((u) => M.needsPin(u.name)).map((u) => u.name) });
+      return json({ people: M.users().map((u) => u.name) });
     }
     if (action === "login" && req.method === "POST") {
       if (!M.users().length) return json({ error: "Er zijn nog geen gebruikers ingesteld (MENU_USERS in Netlify)." }, 500);
-      const { name, pin } = await req.json();
-      const r = await M.checkLogin(String(name ?? ""), String(pin ?? ""));
+      const { name } = await req.json();
+      const r = M.checkLogin(String(name ?? ""));
       if (!r.ok) return json({ error: r.error }, 401);
       return json({ ok: true, name: r.name }, 200, { "set-cookie": M.sessionCookie(M.makeSession(r.name)) });
     }

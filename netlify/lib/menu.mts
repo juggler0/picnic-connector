@@ -14,7 +14,7 @@
  *   events/<time>           change log, so Claude can see what is new since it last looked
  *   meta/*                  cached database ids, processing markers, migration state
  *
- * Users come from the MENU_USERS env var, e.g. "Johan:1234,Andrea:5678,Laura:1111,Merle:2222".
+ * Users come from the MENU_USERS env var, e.g. "Johan,Andrea,Laura,Merle" (a ":PIN" after a name is ignored).
  * The first name (or MENU_OWNER) is the owner: the only one who may change dishes and approve groceries.
  */
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
@@ -70,12 +70,8 @@ function rawUsers(): { name: string; pin: string }[] {
     .filter((u) => u.name);
 }
 export const owner = () => Netlify.env.get("MENU_OWNER")?.trim() || rawUsers()[0]?.name || "";
-/** Family members. Only the owner logs in with a PIN (4–8 digits); the others just tap their name. */
-export function users(): { name: string; pin: string }[] {
-  const o = owner();
-  return rawUsers().filter((u) => u.name !== o || /^\d{4,8}$/.test(u.pin));
-}
-export const needsPin = (name: string) => name === owner();
+/** Family members: everyone, the owner included, logs in by tapping their name — no PINs. */
+export const users = (): { name: string; pin: string }[] => rawUsers();
 export const findUser = (name: string) => users().find((u) => u.name.toLowerCase() === String(name).trim().toLowerCase());
 
 const eq = (a: string, b: string) => {
@@ -114,23 +110,10 @@ export const guestSessionId = (req: Request) => sessionParts(req)?.sig.slice(0, 
 export const sessionCookie = (value: string, maxAgeDays = SESSION_DAYS) =>
   `menu_session=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.round(maxAgeDays * 86400)}`;
 
-/** Checks a PIN with a brief lockout after repeated failures. */
-export async function checkLogin(name: string, pin: string): Promise<{ ok: true; name: string } | { ok: false; error: string }> {
+/** Login by name only (no PINs). */
+export function checkLogin(name: string): { ok: true; name: string } | { ok: false; error: string } {
   const user = findUser(name);
-  if (!user) return { ok: false, error: "Onbekende naam." };
-  const key = `auth/fails/${user.name.toLowerCase()}`;
-  const s = menuStore();
-  const fails = ((await s.get(key, { type: "json" })) as { count: number; since: number } | null) ?? { count: 0, since: Date.now() };
-  if (Date.now() - fails.since > 30 * 60_000) Object.assign(fails, { count: 0, since: Date.now() });
-  if (!needsPin(user.name)) return { ok: true, name: user.name }; // family members: no PIN
-  if (fails.count >= 8) return { ok: false, error: "Te vaak een verkeerde pincode. Probeer het over een half uur opnieuw." };
-  if (!eq(String(pin), user.pin)) {
-    fails.count += 1;
-    await s.setJSON(key, fails);
-    return { ok: false, error: "Verkeerde pincode." };
-  }
-  await s.delete(key);
-  return { ok: true, name: user.name };
+  return user ? { ok: true, name: user.name } : { ok: false, error: "Onbekende naam." };
 }
 
 // ---------- Notion databases ----------
