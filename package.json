@@ -16,14 +16,14 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2",
-    "@netlify/blobs": "^11.1.7",
-    "@netlify/functions": "^6.1.0",
-    "picnic-api": "5.3.1",
-    "zod": "3.25.76"
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@netlify/blobs": "^11.1.15",
+    "@netlify/functions": "^7.1.1",
+    "picnic-api": "5.13.0",
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^22.20.5",
-    "typescript": "^5.9.3"
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
   }
 }
